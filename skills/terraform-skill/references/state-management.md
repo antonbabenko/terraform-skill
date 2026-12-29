@@ -81,7 +81,7 @@ terraform {
     region       = "us-east-1"
     encrypt      = true
     use_lockfile = true  # Native S3 locking (Terraform 1.10+)
-    
+
     # Optional but recommended
     kms_key_id = "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
   }
@@ -103,7 +103,7 @@ terraform {
     region         = "us-east-1"
     encrypt        = true
     dynamodb_table = "terraform-state-lock"
-    
+
     # Optional but recommended
     kms_key_id = "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
   }
@@ -237,7 +237,7 @@ terraform {
     storage_account_name = "tfstatestorage"
     container_name       = "tfstate"
     key                  = "prod.terraform.tfstate"
-    
+
     # Optional: Use service principal or managed identity
     use_azuread_auth = true
   }
@@ -259,11 +259,11 @@ resource "azurerm_storage_account" "terraform_state" {
   location                 = azurerm_resource_group.terraform_state.location
   account_tier             = "Standard"
   account_replication_type = "GRS"  # Geo-redundant
-  
+
   # Security settings
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
-  
+
   blob_properties {
     versioning_enabled = true
   }
@@ -368,7 +368,7 @@ resource "google_kms_crypto_key" "terraform_state" {
 terraform {
   cloud {
     organization = "my-org"
-    
+
     workspaces {
       name = "prod-infrastructure"
       # Or use tags for dynamic workspace selection
@@ -382,7 +382,7 @@ terraform {
   cloud {
     hostname     = "terraform.company.com"
     organization = "my-org"
-    
+
     workspaces {
       name = "prod-infrastructure"
     }
@@ -558,6 +558,7 @@ Lock Info:
 3. **Force unlock if operation crashed** (DANGEROUS)
    ```bash
    # Only if you're CERTAIN the lock is stale
+   # ⚠️ Breaking a live lock can corrupt state.
    terraform force-unlock a1b2c3d4-e5f6-7890-abcd-ef1234567890
    ```
 
@@ -587,6 +588,7 @@ terraform plan
 # - Ask team members
 
 # 3. Only if confirmed stale, force unlock
+# ⚠️ Breaking a live lock can corrupt state.
 terraform force-unlock LOCK_ID
 
 # 4. Document why you force-unlocked
@@ -617,27 +619,46 @@ terraform apply -lock-timeout="$LOCK_TIMEOUT" tfplan
 **Prevent concurrent runs:**
 
 ```yaml
-# GitHub Actions - Use concurrency control
+# GitHub Actions - Use concurrency control; apply only the saved, reviewed plan
 concurrency:
   group: terraform-${{ github.ref }}
   cancel-in-progress: false  # Don't cancel, wait instead
 
 jobs:
-  terraform:
+  plan:
     runs-on: ubuntu-latest
     steps:
-      - name: Terraform Apply
-        run: terraform apply -auto-approve
+      - run: terraform plan -input=false -out=tfplan
+      - uses: actions/upload-artifact@v4
+        with: { name: tfplan, path: tfplan }
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: tfplan }
+      - run: terraform apply -input=false tfplan
 ```
 
 **GitLab CI:**
 
 ```yaml
 # .gitlab-ci.yml
-terraform-apply:
+terraform-plan:
   script:
-    - terraform apply -auto-approve
+    - terraform plan -input=false -out=tfplan
+  artifacts:
+    paths: [tfplan]
+
+terraform-apply:
+  needs: [terraform-plan]
+  script:
+    - terraform apply -input=false tfplan
   resource_group: terraform-prod  # Only one job at a time
+  environment: production         # Protected: manual approval required
+  when: manual
 ```
 
 ---
@@ -854,9 +875,9 @@ variable "database_password" {
 # Good: Password never stored in state
 resource "aws_db_instance" "this" {
   # ... other config ...
-  
+
   manage_master_user_password = true  # AWS generates and stores password
-  
+
   lifecycle {
     ignore_changes = [master_user_secret]
   }
@@ -1025,7 +1046,7 @@ concept from Terraform Cloud workspaces.
 terraform {
   cloud {
     organization = "my-org"
-    
+
     workspaces {
       name = "prod-infrastructure"
     }
@@ -1236,6 +1257,7 @@ old=$(jq -er .lineage terraform.tfstate.recovered) && cur=$(jq -er .lineage pre-
   && [ "$old" = "$cur" ] || { echo "lineage mismatch or unreadable state"; exit 1; }
 
 # -force required: the restored version has a lower serial than remote
+# ⚠️ Can't be undone: overwrites newer state in the backend.
 terraform state push -force terraform.tfstate.recovered
 
 # Step 3: Verify
@@ -1395,7 +1417,7 @@ output "database_security_group_id" {
 # data.tf in compute module
 data "terraform_remote_state" "networking" {
   backend = "s3"
-  
+
   config = {
     bucket = "my-terraform-state"
     key    = "prod/networking/terraform.tfstate"
@@ -1536,6 +1558,7 @@ old=$(jq -er .lineage terraform.tfstate.restored) && cur=$(jq -er .lineage pre-r
   && [ "$old" = "$cur" ] || { echo "lineage mismatch or unreadable state"; exit 1; }
 
 # -force required: the restored version has a lower serial than remote
+# ⚠️ Can't be undone: overwrites newer state in the backend.
 terraform state push -force terraform.tfstate.restored
 ```
 
@@ -1610,6 +1633,7 @@ aws dynamodb get-item \
 
 ```bash
 # Get Lock ID from error message or DynamoDB
+# ⚠️ Breaking a live lock can corrupt state.
 terraform force-unlock LOCK_ID
 
 # Confirm when prompted

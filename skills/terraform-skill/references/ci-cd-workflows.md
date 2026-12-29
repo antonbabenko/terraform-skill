@@ -385,6 +385,15 @@ terraformOptions := &terraform.Options{
 
 set -euo pipefail
 
+DRY_RUN="${DRY_RUN:-true}"  # Default: report only; set DRY_RUN=false to terminate
+# terminate-instances can't be undone — set EXPECTED_ACCOUNT_ID to refuse running in the wrong account.
+: "${EXPECTED_ACCOUNT_ID:?set EXPECTED_ACCOUNT_ID to the expected AWS account ID}"
+actual_account=$(aws sts get-caller-identity --query Account --output text)
+if [ "$actual_account" != "$EXPECTED_ACCOUNT_ID" ]; then
+  echo "Refusing to run: caller account $actual_account != expected $EXPECTED_ACCOUNT_ID" >&2
+  exit 1
+fi
+
 CUTOFF=$(date -u -d '2 hours ago' +%s)
 
 aws resourcegroupstaggingapi get-resources \
@@ -400,8 +409,12 @@ aws resourcegroupstaggingapi get-resources \
   ' | while read -r arn; do
     instance_id=$(echo "$arn" | grep -oP 'instance/\K[^/]+' || true)
     if [ -n "$instance_id" ]; then
-      echo "Terminating instance: $instance_id"
-      aws ec2 terminate-instances --instance-ids "$instance_id"
+      if [ "$DRY_RUN" = "true" ]; then
+        echo "DRY_RUN: would terminate instance: $instance_id"
+      else
+        echo "Terminating instance: $instance_id"
+        aws ec2 terminate-instances --instance-ids "$instance_id"
+      fi
     fi
   done
 ```
@@ -617,16 +630,7 @@ jobs:
 
 `plan -detailed-exitcode` exit codes: `0` = no drift, `1` = plan failed, `2` = drift detected.
 
-❌ DON'T — scheduled auto-apply that silently reconciles drift:
-
-```yaml
-jobs:
-  reconcile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: terraform apply -auto-approve
-```
+❌ Never schedule `terraform apply -auto-approve` to silently reconcile drift — use `plan -detailed-exitcode` + alert.
 
 ---
 
