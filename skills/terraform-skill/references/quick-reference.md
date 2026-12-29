@@ -99,10 +99,10 @@ terraform state push backup.tfstate
 
 # Force unlock stuck state lock
 # Default: prompts for y/N confirmation
+# ⚠️ Breaking a live lock can corrupt state.
 terraform force-unlock LOCK_ID
 
-# CI-friendly (skips prompt):
-terraform force-unlock -force LOCK_ID
+❌ Never use `-force` in CI — let a stuck CI job fail instead of breaking a lock.
 ```
 
 ### State Backend Migration
@@ -342,6 +342,7 @@ ssh user@hostname "ps aux | grep terraform"
 # GitLab CI: Check pipeline jobs
 
 # 2. Only if confirmed the operation is not running:
+# ⚠️ Breaking a live lock can corrupt state.
 terraform force-unlock LOCK_ID
 
 # 3. Document why you unlocked
@@ -385,6 +386,7 @@ old=$(jq -er .lineage terraform.tfstate.restored) && cur=$(jq -er .lineage pre-r
   && [ "$old" = "$cur" ] || { echo "lineage mismatch or unreadable state"; exit 1; }
 
 # -force required: the restored version has a lower serial than remote
+# ⚠️ Can't be undone: overwrites newer state in the backend.
 terraform state push -force terraform.tfstate.restored
 ```
 
@@ -457,7 +459,10 @@ terraform state pull > old-state.json
 # 3. Initialize new backend
 terraform init -reconfigure
 
-# 4. Push state to new backend
+# 4. Push state to new backend — verify lineage first and that the new backend is empty
+jq -er .lineage old-state.json >/dev/null || { echo "Refusing: old-state.json has no lineage" >&2; exit 1; }
+if terraform state list 2>/dev/null | grep -q .; then echo "Refusing: new backend already contains state" >&2; exit 1; fi
+# ⚠️ state push overwrites existing state in the backend and can't be undone.
 terraform state push old-state.json
 ```
 
